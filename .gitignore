@@ -1,0 +1,28 @@
+# 不收录任何游戏数据 / 二进制 / 抓包
+*.pcap
+*.pcapng
+*.etl
+*.dll
+*.exe
+*.bundle
+*.res
+
+# 不收录密钥（见 configs/wire-key.json.README）
+configs/wire-key.json
+
+# 不收录数据表（体量大且涉及版权）
+tables/
+NewTable/
+MasterData/
+
+# 常规
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
+
+# 输出产物
+out/
+sessions/
+*.csv
+*.jsonl
