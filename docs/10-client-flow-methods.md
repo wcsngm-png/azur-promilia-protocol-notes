@@ -128,3 +128,105 @@ assert M_SZ % 36 == 0
 
 另外：**段大小能否整除，是判断结构体大小最可靠的信号**，
 比"照抄别人的常量"稳得多。
+
+## 7. 续：把方法指针真找到了（`Il2CppCodeGenModule`）
+
+上一节的简化扫描失败了，改用正规路径后成功。全过程如下，可复现。
+
+### 7.1 定位 `Il2CppCodeGenModule`
+
+二进制里 `"Assembly-CSharp.dll\0"` 只出现 **一次**（file off `0xDA77048`，
+RVA `0xDA78048`，VA `0x18DA78048`）。再全库搜索"指向这个 VA 的 8 字节指针"，
+也只命中 **一次**：file off `0xDA76FC0`。那个位置就是
+`Il2CppCodeGenModule` 的 `moduleName` 字段。
+
+```
++0   moduleName          0x18DA78048   -> "Assembly-CSharp.dll"
++8   methodPointerCount  0x37E65       = 229,477
++16  methodPointers      0x190A12160   <- 数组在 .data 段
++24  adjustorThunkCount  0x4863        = 18,531
++32  adjustorThunks      0x1909C9B30
++40  invokerIndices      0x18D920F50
+```
+
+### 7.2 下标换算：数组下标 = 全局方法下标
+
+一开始我按 `<Module>` 类型的 `methodStart` 去减，结果 `<Module>` 的这个字段解出来是 `-1`
+（v31 里该字段的偏移和文档不一致），于是错算成 `local = global + 1`，
+导致所有方法名**整体错位一格**。
+
+错位是怎么被发现的：按错位读出来的 "`GetTaskProgress`" 反汇编只有 4 条指令，
+返回 `bool`（`comiss` + `setae`），而 "`OnUpdate`" 反而返回一个 `float`。
+**语义和名字对不上，就是错位的信号。**
+
+修正后：**数组下标直接等于全局方法下标**（本 image 从 0 开始，无需偏移）。
+
+### 7.3 校验：靠"连续初始化标志"
+
+九个方法体的开头都是同一套 IL2CPP 类初始化模板：
+
+```
+cmp byte ptr [GUARD],0
+jne short ...
+... call il2cpp_class_init ...
+mov byte ptr [GUARD],1
+```
+
+而九个方法的 `GUARD` 地址**正好是连续的 9 个字节**：
+
+```
+OnStart                       [0x1914F6E1B]
+LoadScene                     [0x1914F6E1C]
+GetChangeSceneTransitionType  [0x1914F6E1D]
+OnUpdate                      [0x1914F6E1E]
+GetTaskProgress               [0x1914F6E1F]
+IsTaskComplete                [0x1914F6E20]
+OvertimeLog                   [0x1914F6E21]
+ResetTask                     [0x1914F6E22]
+OnEnd                         [0x1914F6E23]
+```
+
+这是"这 9 个指针确实是同一个类的 9 个方法、且顺序正确"的**强证据**。
+以后再遇到同类问题，这个校验手段比"看起来像"可靠得多。
+
+### 7.4 最终地址与反汇编结论
+
+| 方法 | VA | 反汇编结论 |
+|---|---|---|
+| `OnStart` | `0x184CE03D0` | — |
+| `LoadScene` | `0x184CDF6B0` | 360 条指令，读 `[this+0x28]`，内部大量回调比较；**不写** `+0x30` |
+| `GetChangeSceneTransitionType` | `0x184CDF3E0` | — |
+| **`OnUpdate`** | `0x184CE0510` | **空函数**（只有类初始化模板 + `ret`） |
+| **`GetTaskProgress`** | `0x184CDF450` | `movss xmm0,[rcx+0x30] / ret` → **直接返回 `this+0x30` 的 float** |
+| **`IsTaskComplete`** | `0x184CDF650` | `movss xmm0,[rcx+0x30]; comiss xmm0,[0x18D4EBB08]; setae al` → **`progress >= 1.0f`** |
+| `OvertimeLog` | `0x184CE06B0` | 读 `this+0x30`，再读单例 `[0x1910B13D8]→+0xB8` 的 `int@+0x3C` 与 `float@+0x40`，调 `0x1879453B0` 格式化 |
+| `ResetTask` / `OnEnd` | `0x184CE07E0` / `0x184CDFF30` | — |
+
+常量 `0x18D4EBB08 = 1.0f`，紧邻的 `0x18D4EBB0C = 100.0f`。
+
+## 8. 这三个结论改变了我们对卡点的判断
+
+1. **完成条件就是 `progress >= 1.0f`** —— 不是"等某条服务器消息"，也不是某个布尔标志。
+   客户端在这一步等的**只是一个进度数字**。
+
+2. **`OnUpdate` 是空的** —— `LoadSceneTask` 自己**不计算**进度，也不推进它。
+   说明 `this+0x30` 是由**外部**写的。
+
+3. **`LoadScene` 与 `OnStart` 都不写 `+0x30`** —— 进度由别处的"加载聚合器"喂进来。
+
+而 `OvertimeLog` 读的那个 `int@+0x3C` / `float@+0x40`，
+和客户端日志里打出的这一对完全对应：
+
+```
+[UpdateSource.UpdateCount]:16,  [UpdateSource.updatePercent]:1
+   ^^ int@+0x3C = 16            ^^ float@+0x40 = 1
+```
+
+**所以真正的卡点是：客户端注册了 16 个 update source，完成 1 个，聚合进度停在 0.1106936，
+永远到不了 1.0。** 这不是 `LoadSceneTask` 的问题，是它上游那个聚合器的问题。
+
+### 下一步该往哪查
+
+去反汇编 `Lens.Framework.UpdateSource` / 那个 `+0xB8` 单例，
+找出 16 个 source 是怎么注册、谁负责把 `updatePercent` 推向 1。
+本文档给出的方法（`CodeGenModule` 定位 + 连续 GUARD 校验）可以直接复用。
