@@ -1,5 +1,7 @@
 # Azur Promilia · 协议研究笔记 / Protocol Research Notes
 
+`https://github.com/wcsngm-png/azur-promilia-protocol-notes`
+
 > 一个关于《蓝色星原：旅谣》(Azur Promilia) 客户端与服务端通信协议的**逆向分析记录**，
 > 以及配套的抓包分析工具。**不是**可用的私服，**不含**任何游戏资产或数据表。
 
