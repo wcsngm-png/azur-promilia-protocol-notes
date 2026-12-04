@@ -88,6 +88,7 @@
 ```
 .
 ├── docs/
+│   ├── 00-summary.md              ★ 先读这个：全景 + 当前进度 + 踩过的坑
 │   ├── 01-wire-format.md          帧格式：25 字节头、flag 语义、弱混淆、Gate GCM
 │   ├── 02-handshake.md            X25519 + HKDF-SHA256 + 94 字节 transcript 布局
 │   ├── 03-login-sequence.md       官服实测的登录引导序列（pre-5001 80 帧 + 进场 19 帧）
