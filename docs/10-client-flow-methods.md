@@ -230,3 +230,77 @@ OnEnd                         [0x1914F6E23]
 去反汇编 `Lens.Framework.UpdateSource` / 那个 `+0xB8` 单例，
 找出 16 个 source 是怎么注册、谁负责把 `updatePercent` 推向 1。
 本文档给出的方法（`CodeGenModule` 定位 + 连续 GUARD 校验）可以直接复用。
+
+---
+
+## 9. 附：`UpdateSource` 的尝试与一个失败的方法论
+
+目标是列出 `Lens.Framework.UpdateSource` 里那 16 个"更新源"分别是什么。
+
+### 9.1 达到的进度
+
+```
+类型: Lens.Framework.UpdateSource   type#47003
+所属 image: #38 AzurFramework.dll   typeStart=46921 typeCount=146
+methodStart = 396165   method_count = 16
+Il2CppCodeGenModule: file off 0xDACABE0  count=1396  methodPointers=0x190BF3EB0
+```
+
+16 个方法名（metadata 里顺序正确）：
+
+```
+get_mono  get_TotalUpdateCount  get_updatePercent  set_updatePercent
+add/remove_m_lateFixedUpdateEventHandler
+add/remove_lateFixedUpdateEventHandler
+RegisterManualUpdateBridge  Initialize  OnDestroy
+ForEachIndependentPreUpdateDelegate  ForEachIndependentUpdateDelegate
+ForEachUpdateDelegate  ForEachAfterLastUpdateDelegate  AddIndependentPreUpdate
+```
+
+### 9.2 失败点：下标换算
+
+`LoadSceneTask` 那次能算出正确下标，是因为它属于 `Assembly-CSharp.dll`（image#0，
+`typeStart=0`），全局方法下标恰好就是模块内下标。
+
+`AzurFramework.dll` 是 image#38，必须减去该 image 的方法起点。而
+`typeDefs[typeStart].methodStart` 解出来是 **-1**（该字段在 v31 里的偏移与文档不一致），
+导致只能在一个区间里穷举。
+
+### 9.3 试过但没有用的判据
+
+| 判据 | 结果 |
+|---|---|
+| 16 个指针都在 `.text` 且互不重复 | **不具区分度**，几百个偏移都满足 |
+| 16 个方法的类初始化 GUARD 字节连续 | **不具区分度**，392 个偏移满足 |
+| GUARD 连续 **且** 左右两侧属于别的类 | **0 个满足** —— 判据本身是错的 |
+| 语义匹配（get/set 读写同一字段） | 466 个候选，仍然不收敛 |
+
+**为什么"左右两侧属于别的类"是错的**：IL2CPP 的类初始化标志字节是
+**按类型顺序全局连续分配**的，所以"本类第一个方法的 GUARD - 1"必然是
+"上一个类型最后一个方法的 GUARD"，两边天然连续。这个判据永远不成立。
+
+> 教训：GUARD 连续只能证明"这是一段连续的方法"，**不能**证明"这是某个类的全部方法"。
+> 定位类边界需要别的锚点（`typeInfoPointers`、`Il2CppMetadataRegistration`，
+> 或者从调用方反查）。
+
+### 9.4 一个更根本的怀疑
+
+`get_TotalUpdateCount` 读的是 `this+0xB0` 一个计数字段；`updatePercent` 也是同类属性。
+而 `AddIndependentPreUpdate` / `RegisterManualUpdateBridge` 接收的是**委托**。
+
+也就是说，这 16 个"更新源"很可能是**匿名委托的注册**，
+**没有名字可列**——即使把 `Initialize` 读穿，拿到的也只是一串委托对象，
+无法直接回答"缺的是哪一个"。
+
+### 9.5 因此建议换个问法
+
+不要去问"16 个源分别是什么"，而是问：
+
+> **谁在写 `updatePercent`？**（谁把已完成数 / 总数算出来并 set 进去）
+
+找到那个 setter 的**调用方**，才知道是哪个子系统没有把"完成"报上来。
+这比继续在 `UpdateSource` 里拆委托有希望。
+
+而在那之前，更划算的是把问题**发出去**——现在的问法已经足够精确：
+客户端 `UpdateSource` 注册 16 个源、只完成 1 个、
+`LoadSceneTask` 的完成条件是 `progress >= 1.0`，进度恒定 0.1106936。
