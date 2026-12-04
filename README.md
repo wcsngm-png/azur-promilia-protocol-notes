@@ -96,7 +96,8 @@
 │   ├── 06-open-questions.md       ★ 当前卡点，寻求帮助
 │   ├── 07-message-ids.md          消息 id 速查（本项目覆盖到的 105 条）
 │   ├── 08-key-messages.md         关键消息的字段布局（必须自己构造的那些）
-│   └── 09-repro-setup.md          复现环境：怎么让客户端连上本地服务端
+│   ├── 09-repro-setup.md          复现环境：怎么让客户端连上本地服务端
+│   └── 10-client-flow-methods.md  ★ IL2CPP metadata 解析 + 卡住的那个任务类的方法名
 ├── tools/
 │   ├── kcp_analyze.mjs            pcapng → KCP → 应用帧，含抓包完整性判定
 │   ├── log_digest.py              客户端 Player.log → 事件时间线
