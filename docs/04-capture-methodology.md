@@ -77,3 +77,81 @@ Windows 自带的 `pktmon --comp nics` 会在**多个协议层各抓一份**。
 
 > 教训：**日志来源要能证明**。只复制 `Player.log` 不够，要同时记下当时的抓包、
 > 服务端日志、以及一个能唯一标识来源的字符串。
+
+---
+
+## 7. pktmon 的三个参数：为什么我们会丢 42.9%
+
+内置 `pktmon` 是能在不装 Npcap 的前提下抓包的少数选项，但默认参数对
+"持续几分钟的游戏会话"很不友好。实测踩出来的三条：
+
+### 7.1 `--type flow` 而不是默认的 `all`
+
+```
+--type { all | flow | drop }
+```
+
+默认 `all` = flow + drop。**drop 事件在系统有丢包时会成倍增长**，
+而每条 drop 事件都要写进 ETL —— 于是"抓包本身"制造了更多丢包。
+登录阶段包少，问题不明显；一进游戏（心跳 + 世界物体刷新）就开始雪崩。
+
+结论：**只抓 `--type flow`**。我们不需要 drop 事件——丢没丢包，
+用 Gate GCM 的 8 字节序号算得比它准。
+
+### 7.2 过滤器越少越好
+
+早期脚本一口气加了 `443 + 80 + 2000..2010` 共 13 条过滤器。
+其中 80 和 2001 以外的端口几乎全是噪声。**只留游戏端口和 443**。
+
+### 7.3 `--file-size` 与 `--log-mode real-time`
+
+```
+pktmon start --capture --type flow --comp nics \
+              --pkt-size 0 --file-size 4096 --log-mode real-time \
+              --file-name "<绝对路径>\cap.etl"
+```
+
+* `--pkt-size 0`：抓完整包（默认只截 128 字节）；
+* `--file-size 4096`：单文件上限（MB），别用默认值；
+* `--log-mode real-time`：直接落盘，不攒内存。
+
+### 7.4 判断抓包好坏的唯一标准
+
+抓完立刻跑分析器看 GCM 序号缺口。**不要凭"文件挺大"判断抓全了。**
+
+---
+
+## 8. 把抓包和客户端日志对齐（不用人复述操作）
+
+研究里最耗时的不是抓包，而是事后回想"当时我点了什么"。
+但其实**客户端的 `Player.log` 本身就是操作日志** —— 场景切换、编队、
+战斗、UI 打开都会留痕。只要把它和网络帧按时间对齐，就不需要任何人复述。
+
+`tools/correlate.py` 做这件事：
+
+```bash
+python tools/correlate.py <timeline.csv> <Player.log> -o merged.txt
+```
+
+**对齐方法**：`timeline.csv` 有相对毫秒，`Player.log` 没有绝对时间，
+所以用两个锚点线性插值：
+
+```
+锚点1: 第一条 C2S 5001  <->  日志里第一行含 "Start EnterGame ServerOpen"
+锚点2: 第一条 C2S 9100  <->  日志里第一行含 "SceneService:EnterSceneInternal"
+```
+
+> 坑：这两个锚点行都以 `Azur.` / `Lens.` 开头，而分析器默认会**跳过堆栈行**。
+> 所以锚点必须在**原始**日志里找，不能拿过滤后的行去定锚——
+> 否则只能找到 5001 一个锚点，整份输出会被压成同一时刻。
+
+输出是一条按时间排序的合并时间线：
+
+```
+   924.7 ms  C2S 9100   len=141  seq=...
+   926.0 ms  L1876     SceneService:EnterSceneInternal(WorldMapNotify)
+   947.0 ms  S2C 9103   len=642
+```
+
+这样"玩家做了什么"和"网络发了什么"就是同一张表。
+抓一次完整会话 + 一份 `Player.log`，事后可以离线把整场复盘出来。
