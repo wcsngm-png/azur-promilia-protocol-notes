@@ -1,15 +1,32 @@
 # 00 · 项目总览与进度汇总
 
-> 最后更新：本轮会话结束时。这是唯一一份"读到就能接手"的文档，
-> 其它文档是分主题的细节，本文是全景 + 状态 + 踩过的坑。
+> 这是唯一一份"读到就能接手"的文档。其它文档是分主题细节，本文是全景 + 状态 + 踩过的坑。
+> 最后更新：2026-12-04 夜（场景加载突破的那一轮）。
 
 ---
 
 ## 1. 一句话现状
 
-**协议层全部打通，真实客户端能完成握手、登录、收到进场批次并开始加载场景；
-但卡在客户端自己的加载进度聚合器上（16 个 update source 只完成 1 个），
-场景加载进度恒定 0.1106936，永远到不了完成线 1.0。**
+**协议层全部打通；把新号放进序章场景 102 之后，客户端成功完成了场景加载
+（SceneReady / DuringTransition 都出现了），这是整个项目第一次真正进入场景。
+现在卡在下一个层次：主控英雄实体没有生成（CreateMyPlayer=0）。**
+
+### 突破前后的对照
+
+| | 进 100（主城大世界） | 进 102（序章） |
+|---|---|---|
+| SceneReady | 0 | **1** |
+| DuringTransition | 0 | **6** |
+| 加载进度 0.1106936 | 每次都有 | **消失** |
+| LoadSceneTask 超时 | 有 | **无** |
+| 其它错误 | 一堆 | 只剩 2 类 |
+
+**根因：`game` 表里 `INIT_SWITCHSCENE_ID = 102`、`OPEN_PRELUDE_TASK = 1`，
+新号本该进序章，我们却一直强行塞进主城大世界 100。** 客户端一边按序章状态走、
+一边收到主城数据，冲突后既不报错也不推进——正好是"零错误、进度不动"的形状。
+
+在此之前的所有报文调整（`cmd`、`area_id`、`objs`、`9132`、`11055`、进场批次条数）
+**全都是对的，只是在一张不该进的地图上试**。
 
 ## 2. 目标与客户端
 
@@ -18,145 +35,205 @@
 | 客户端 | P3_CN_OB1.0-Client-PC-Release_51.139 |
 | 引擎 | Unity 2022.3.62f3 + IL2CPP |
 | ZoneId | 22 |
-| 传输 | **KCP over UDP 2001**（官方实测） |
+| 传输 | **KCP over UDP 2001** |
 | metadata | v31，54,806,748 字节，sanity 0xFAB11BAF |
 | GameAssembly.dll | 307,507,816 字节，ImageBase 0x180000000 |
 
 ## 3. 链路全景
 
-| 环节 | 状态 | 关键点 |
-|---|---|---|
-| UDP 2001 + KCP | 通 | 官方服务器实测端口；客户端 KcpSocket |
-| 帧头 25 字节 | 通 | 见 01-wire-format.md |
-| 弱混淆 | 通 | **按帧**算偏移，不是按流 |
-| Gate GCM | 通 | 序号 u64 在 [25:33]，AAD=[0:33] |
-| X25519 + HKDF | 通 | 94 字节 transcript，见 02-handshake.md |
-| 1001 / 5014 / 5011 / 5015 / 5001 | 通 | 顺序见 03-login-sequence.md |
-| 进场批次（19 条） | 顺序对齐 | 内容大部分仍是空帧 |
-| 客户端场景加载 | **卡住** | 见第 6 节 |
-| 编队 / 玩家实体 | 未到达 | 依赖上一步 |
+| 环节 | 状态 |
+|---|---|
+| UDP 2001 + KCP | 通 |
+| 25 字节帧头 / 弱混淆 / Gate GCM | 通 |
+| X25519 + HKDF 握手 | 通 |
+| 1001 / 5014 / 5011 / 5015 / 5001 | 通 |
+| 进场批次（19 条，顺序对齐官服） | 通 |
+| **场景加载** | **通（须进 102）** |
+| 主控英雄实体 | **未生成** |
+| 编队 / 战斗 | 未验证 |
 
-## 4. 本轮修掉的问题（按发现顺序）
+## 4. 关键结论：新号必须进序章
+
+```
+world_city[100]  type=1   playModule=MainCity   artScene(推断) unity_forestfield_art
+world_city[102]  type=11  playModule=Interim    artScene=unity_dragonbornruin_art
+world_borthpos[10201] mainPoint=1 lockPoint=0  579.367|105.389|244.555|0|27798.28|0
+world_area 里 102 对应 area_id = 102000
+scene_mode: world_city[102].type=11 -> sceneTypeId=11 -> mode=29（单人）
+```
+
+环境变量已支持覆盖：`AZUR_MAP_ID` / `AZUR_POINT_ID`（默认 100 / 10045）。
+
+## 5. 官服参照基线（2026-12-04 一局真实对局）
+
+### 5.1 场景切换的固定签名
+
+一局里 8 次场景切换（home ×3 / forestfield ×3 / charluluvillage ×2），
+**每一次都是同样的 58 行、同样的事件序列**：
+
+```
+[SceneVisibility] ArtRequest    visible=True
+[SceneVisibility] ArtApply      scene=X  target=True current=False
+[SceneVisibility] BRGRequest    scene=X  target=True previous=False
+[SceneVisibility] BRGApply      scene=X  visible=True
+   ... UI 关闭若干 ...
+[GameFlowTask]   [frame]切换场景流程开始 | 当前是否为加载最大值:True
+[Collider]       场景：X 加载Prefab碰撞：True
+   ... 58 行 ...
+[SceneVisibility] BRGReInit     scene=X
+[SceneVisibility] SceneReady    scene=X
+```
+
+**注意 `BRGRequest` 这一步**——它是 apply 之前的"请求"阶段。
+我们私服进 100 时只出现过 `BRGApply` + `BRGReInit`，没有 `BRGRequest`，
+说明客户端认为"场景已经就位"，压根没走完整的切换流程。这是 100 卡住的直接症状。
+
+### 5.2 官服的错误基线
+
+一局 14 分钟、8 次场景切换，官服日志里只有 **4 条**不同错误，全是表现层：
+
+```
+×2  [家园]-[家园种植掉落] 掉落预制缺少 DropItem 组件
+×1  [配置]-GetLangStr::vStr.value is null
+×1  [None]-在图集 PageSoulEssence 中找不到 Sprite
+×1  [None]-[RestoreClipBindings] Clip未找到: timeline_*
+```
+
+**没有任何协议/结构类错误。** 所以之前我们私服里那堆 NRE / 配置缺失，
+全都不是"正常现象"，逐个清掉是对的。
+
+### 5.3 已知的客户端自身崩溃
+
+相机/拍照模式会切到 `unity_greenscreen_art`（绿幕影棚），**场景加载完之后
+客户端在 `unityplayer` 里崩掉**（官服上复现，与私服无关）。
+抓包/测试时不要碰相机模式，会白白中断会话。
+
+## 6. 现在卡在哪
+
+进 102 成功后剩下两类错误：
+
+```
+[Error]-[消息模块]-[EventAdapter] 逻辑运行失败, ESetMainControl事件触发导致错误.
+[Error]-[None]-Player data is null uuid:1000
+```
+
+`1000` 就是 `playerpack.main_guid(pid)` 生成的英雄 guid。
+客户端想把 `5001` 里的主控英雄设为主控，但**在场景里找不到这个 uuid 的实体数据**，
+所以 `CreateMyPlayer` 一直是 0（`LoadFormation` 已经在跑，27 次）。
+
+下一步方向：
+
+1. 查 `attr_infos` 里有没有 `guid=1000` 的条目（`playerpack` 可能只发了基础属性）；
+2. 查官服 `5001` 里"单位初始化"是怎么走的（`PlayerUnitSOP` / 单位创建通知）。
+
+## 7. 抓包：pktmon 这条路走不通，已改中继
+
+### 7.1 两次失败
+
+| 版本 | 参数 | 结果 |
+|---|---|---|
+| v1 | `--comp nics` + `-p 2001 -p 443` | 2391 包，**游戏流量 0** |
+| v2 | 不限组件 + `-t udp` | 339 包，**游戏流量 0** |
+
+v2 那次是一局真实的 14 分钟官服对局（8 次 SceneReady 成功），
+pktmon 抓到的全是 DNS / SSDP / 8080，**一个 KCP 段都没有**。
+推测与这台机器上的 Hyper-V / WSL 虚拟网卡路由有关，不再尝试第三次。
+
+### 7.2 新方案：自己当链路
+
+```
+客户端 → MITM(443) 改写 patch addr/port → 我们的 UDP 中继 → 真实官服
+                                          ↑ 在这里落盘，丢包率恒为 0
+```
+
+两个零件已完成：
+
+* `tools/udp_relay.py`：无损 UDP 中继，**自己写 pcapng**（合成 Ethernet/IPv4/UDP 头），
+  产物能被 `kcp_analyze.mjs` 直接分析（已用一个 50 包的合成文件验证过）；
+* `tools/mitm/proxy2.py`：改写 patch 响应的同时，把**官服真实 addr/port**
+  落到 `configs/official_target.json`，中继用 `--target auto` 直接读。
+
+剩下接线：让 MITM 把 addr/port 改写成中继地址，然后三步启动。
+
+### 7.3 另一个副产品：不用人复述操作
+
+`tools/correlate.py` 把 `Player.log` 和 `timeline.csv` 对齐成一条时间线，
+用两个锚点线性插值：`C2S 5001` ↔ `Start EnterGame ServerOpen`、
+`C2S 9100` ↔ `SceneService:EnterSceneInternal`。
+这样"玩家做了什么"和"网络发了什么"是同一张表，抓一次会话就能离线复盘。
+
+> 坑：两个锚点行都以 `Azur.` / `Lens.` 开头，而工具默认跳过堆栈行，
+> 所以锚点必须在**原始日志**里找，不能拿过滤后的行去定锚。
+
+## 8. 本轮修掉的问题（完整列表）
 
 | 编号 | 现象 | 根因 | 修法 |
 |---|---|---|---|
-| FIX-19 | 客户端崩在登录早期 | 用编造数据发 6102/6517/红点 | 先全部关掉 |
-| FIX-20 | worldMapData-200000-100 刷屏 | objs 用了 200000+ 假 id | 改真表 id |
-| FIX-21 | 同上 | 真表 worldmap_100.json | 从表生成 WorldObj |
-| FIX-22 | 区域模块查不到配置 | area_id 填了不存在的 1 | 从 worldAreaIds 反推 → **100004** |
-| FIX-23/26 | 进场批次不全 | 只发 3 条，官服发 19 条 | 按官方顺序补全 |
-| FIX-24 | 客户端发 9132 请求传送 | 我方把点列表塞进 9105 | 去掉 9105（官服不发） |
-| FIX-25/27 | 相机加载中跳变 | 进场坐标与传送坐标不一致 | 统一用 world_borthpos |
-| FIX-28 | 多段包被丢弃 | continue 写在 if 外面 | 解析成功则继续处理 |
-| FIX-29 | 9103 只有一条全尺寸 | 官服是 642/643/61 三条 | 发 cmd=256 + cmd=49 + cmd=19 |
-| FIX-30 | sceneMode不存在id为0的配置 | 11055 发空帧 → mode=0 | 从真表推 → **mode=1** |
-| FIX-31 | ACE 桥接 NullReferenceException | 发空的 10901 AceData | 不发 |
-| FIX-33 | SkillService.PetInfoHandler NRE | pet_infos 字段缺失（null） | 发 {'pet_infos': {}}（0a 00） |
-| FIX-34 | Lua battleAction.lua:137 pairs(nil) | 10009 空帧 → infos 为 nil | 不发（protobuf 无法表达空列表） |
+| FIX-19 | 登录早期崩溃 | 编造数据发 6102/6517/红点 | 先全关 |
+| FIX-20/21 | worldMapData 刷屏 | `objs` 用假 id | 真表 `worldmap_100` |
+| FIX-22 | 区域查不到配置 | `area_id` 填了不存在的 1 | 反推 → 100004 |
+| FIX-23/26 | 进场批次不全 | 只发 3 条 vs 官服 19 条 | 补全 |
+| FIX-24 | 客户端发 9132 | 我方把点列表塞进 9105 | 去掉 9105 |
+| FIX-27 | 相机加载中跳变 | 进场坐标与传送坐标不一致 | 统一取表 |
+| FIX-28 | 多段包被丢弃 | `continue` 写在 if 外 | 解析成功则继续 |
+| FIX-29 | 9103 少一条全尺寸 | 官服是 642/643/61 三条 | 发 256+49+19 |
+| FIX-30 | sceneMode 不存在 id=0 | `11055` 发空帧 | 从表推 → mode=29/1 |
+| FIX-31 | ACE 桥接 NRE | 发空的 10901 | 不发 |
+| FIX-33 | PetInfoHandler NRE | `pet_infos` 字段缺失 | 发 `{"pet_infos":{}}` |
+| FIX-34 | Lua pairs(nil) | `10009` 空帧 | 不发 |
+| **FIX-35** | **加载卡在 11.06936%** | **新号被塞进主城 100** | **改走序章 102** |
 
 ### 一条反复出现的规律
 
-**"空 payload" 和 "字段为空" 在 protobuf 里完全不同。**
-字段缺失 → 反序列化成 null → 客户端解引用就 NRE / Lua 报错；
-而这些异常发生在 NetMessage.ReceiveNetMsg 的队列处理里，**会打断同批后续消息**。
+**"空 payload" 和 "字段为空" 在 protobuf 里完全不同。** 字段缺失 → 反序列化成 null
+→ 客户端解引用就 NRE / Lua 报错，而这些异常发生在 `ReceiveNetMsg` 的队列处理里，
+**会打断同批后续消息**。造不出来的消息宁可整条不发，也不要发空帧。
 
-所以：**造不出来的消息宁可整条不发，也不要发空帧。**
+## 9. 反汇编方法论（可复用）
 
-## 5. 数据层的铁律
+1. **metadata 结构体大小要实测**：本构建 `Il2CppTypeDefinition=88`（非 92）、
+   `Il2CppMethodDefinition=36`（非 32）。判据是段大小能否整除 + 第一个类型必须是 `<Module>`。
+2. **方法指针**：找 `"<Assembly>.dll"` 字符串 → 找指向它的唯一指针 → 那是
+   `Il2CppCodeGenModule.moduleName`，`+8` 数量、`+16` 数组。
+3. **下标**：数组下标要减去该 image 的方法起点；减错会整体错位一格，
+   症状是"名字和反汇编语义对不上"（getter 变成 bool）。
+4. **最硬的校验**：类初始化标志 `cmp byte ptr [GUARD],0`，同一类的方法 GUARD
+   地址应当是**连续字节**。
+5. **GUARD 连续只证明"这是一段连续方法"，不能证明"这是某个类的全部方法"**——
+   因为标志字节是按类型顺序全局连续分配的，类边界得靠别的锚点。
 
-1. 一切 id / 坐标 / 常量都从真表取，**不要手写**。
-   手填过一次出生点，Y 比真值低 118 米，角色直接进地下。
-2. 真表在 refs/AzurPromiliaDataXZ/CN/tables（2264 个文件）。
-   早期用的 18 行裁剪版 hero.json 导致主角选错、区域 id 编造。
-3. 主角 conf_id = AVATAR_HERO_ID_FEMALE（199001），不是 107001。
-4. system_skill_levels 长度 = 该英雄 skillSystem 条目数（主角 6）。
-5. heros[].oguid 必须正好 5 个。
+已读出的结论：`LoadSceneTask.GetTaskProgress` 返回 `this+0x30`；
+`IsTaskComplete` = `progress >= 1.0f`；`OnUpdate` 是空函数；
+`LoadScene` 不写 `+0x30`——进度由外部聚合器喂。
 
-## 6. 当前卡点（已从"猜"变成"读代码"）
+## 10. 仓库地图
 
-### 6.1 现象
-
-    [Error]-[None]-[ClientErrorCode] [LoadSceneTask] 已用时20.096s!
-        加载进度:0.1106936,  [UpdateSource.UpdateCount]:16,  [UpdateSource.updatePercent]:1
-
-进度值 **逐位恒定**，跨几十次实验、跨重连都不变。除它以外客户端**零错误**。
-
-### 6.2 反汇编读出来的事实
-
-Azur.Gameplay.Flows.LoadSceneTask 的 9 个方法（地址已解析并校验）：
-
-| 方法 | VA | 结论 |
-|---|---|---|
-| GetTaskProgress | 0x184CDF450 | movss xmm0,[rcx+30h]; ret → 返回 this+0x30 的 float |
-| IsTaskComplete | 0x184CDF650 | comiss xmm0,[0x18D4EBB08] → **progress >= 1.0f** |
-| OnUpdate | 0x184CE0510 | **空函数** |
-| LoadScene | 0x184CDF6B0 | 360 条指令，**不写** +0x30 |
-| OvertimeLog | 0x184CE06B0 | 读单例 [0x1910B13D8]→+0xB8 的 int@+0x3C / float@+0x40 |
-
-0x18D4EBB08 = 1.0f。
-
-### 6.3 推论
-
-    完成条件 = progress >= 1.0
-    progress 由外部写入（本类的 OnUpdate 是空的）
-    OvertimeLog 读到的 int@+0x3C / float@+0x40  ==  日志里的 UpdateCount:16 / updatePercent:1
-
-**所以卡点不在 LoadSceneTask，而在上游的更新源聚合器：
-16 个 source 只完成 1 个，进度永远到不了 1.0。**
-
-### 6.4 下一步
-
-反汇编 Lens.Framework.UpdateSource（类型 index 47003，
-位于 AzurFramework.dll，16 个方法已定位，但**名字与地址的对应还没用
-"连续类初始化标志"校验过**，需要先校验再读 Initialize / UpdatePercent）。
-
-目标：**列出那 16 个 source 分别是什么**。名字一出来，缺哪个就一目了然。
-
-## 7. 反汇编方法论（可复用）
-
-详细过程见 10-client-flow-methods.md，这里只列要点：
-
-1. **metadata 结构体大小要实测**：本构建 Il2CppTypeDefinition=88（非 92）、
-   Il2CppMethodDefinition=36（非 32）。判据是"段大小能否整除" +
-   "第一个类型名必须是 <Module>"。
-2. **方法指针**：找 "<Assembly>.dll" 字符串 → 找指向它的唯一指针
-   → 那就是 Il2CppCodeGenModule.moduleName，+8 是数量、+16 是数组。
-3. **下标**：数组下标不是简单的全局方法下标，要减去该 image 的方法起点。
-   减错会**整体错位一格**，症状是"名字和反汇编语义对不上"（getter 变成 bool 等）。
-4. **最硬的校验**：IL2CPP 类初始化标志 cmp byte ptr [GUARD],0，
-   同一个类的方法 GUARD 地址应当是**连续字节**。
-   9 个方法拿到 [0x1914F6E1B]..[0x1914F6E23] 就是顺序正确的铁证。
-
-## 8. 仓库地图
-
-    docs/00-summary.md                  本文（全景 + 状态）
+    docs/00-summary.md                  本文
     docs/01-wire-format.md              帧格式
     docs/02-handshake.md                X25519 + HKDF
     docs/03-login-sequence.md           登录与进场序列（官服实测）
-    docs/04-capture-methodology.md      抓包方法论（GCM 序号反推丢包率）
-    docs/05-dead-ends.md                走过的死路（ACE / cmd / 9132 / 编造数据）
-    docs/06-open-questions.md           卡点，求助用
+    docs/04-capture-methodology.md      抓包方法论 + pktmon 调优 + 日志对齐
+    docs/05-dead-ends.md                走过的死路
+    docs/06-open-questions.md           求助用的精确问题
     docs/07-message-ids.md              消息 id 速查（105 条）
     docs/08-key-messages.md             关键消息字段布局
     docs/09-repro-setup.md              怎么让客户端连上本地服务端
     docs/10-client-flow-methods.md      IL2CPP metadata 解析 + 反汇编实录
     data/seq-*.json                     官服实测序列（机器可读）
     tools/                              kcp_analyze / log_digest / res_manifest
+                                        correlate / udp_relay
 
-## 9. 环境怎么起（本机）
+## 11. 下一步（按优先级）
 
-    1) hosts：6 条 manjuu 域名指向 127.0.0.1
-    2) 443：TLS 中间人，改写 /version/client/v1_0/patch 响应里的 addr/port
-    3) UDP 2001：自己的 KCP 服务端
-    4) 客户端 HTTPCache 有缓存，改地址后必须清
+1. **让主控英雄实体生成**（当前唯一阻塞点）：补齐 `attr_infos` 或单位初始化；
+2. **接好中继抓包**：拿到一局完整官服流量，验证 102→家园→100 的切换消息；
+3. 用官服流量反推"序章结束后如何进 100"，再回头修 100 的加载；
+4. 编队 / 战斗（`LoadFormation` 已在跑，尚未验证实体）。
 
-注意：中间人进程会静默死掉，**必须套一个重启循环**，否则表现为"一开就连接错误"。
+## 12. 没做成的事（诚实记录）
 
-## 10. 没做成的事（诚实记录）
-
-* 场景加载没跑通（本文第 6 节）；
-* 进场批次里 10800 / 9198 / 9205 / 9948 仍发空帧（官服有真实内容）；
-* 6102 / 6517 只发了新号的最小内容（官服 313 / 610 字节）；
-* 客户端第一次进图会发 9132 请求传送，我方回 cmd=19 兜底，
-  但官服全程不发这条，说明我方的流程在某个地方与官服不同；
-* 反汇编只走到 LoadSceneTask 一层，UpdateSource 聚合器还没读透。
+* 100 大世界仍然进不去（但已知原因是"不该在新号阶段进"，不再是谜）；
+* 进场批次里 `10800` / `9198` / `9205` / `9948` 仍是空帧；
+* `6102` / `6517` 只发了新号最小内容（官服 313 / 610 字节）；
+* `UpdateSource` 那 16 个源的地址映射没定下来（四种判据全部失效，见 docs/10 §9）；
+* pktmon 抓包两次失败，中继方案尚未接线完毕。
