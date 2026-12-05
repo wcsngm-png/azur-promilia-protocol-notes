@@ -164,3 +164,44 @@ row 1354,1492,1680,1698,1729,1760,1810,1841,1862,1929,1944,2055,2183,2234,2252,2
 3. **`6102` / `6517` 改成周期推送**（约 2 秒一次），而不是进场一次性；
 4. 重新抓一轮（时间戳已修），验证 `9100` 载荷长度差异对应哪个地图；
 5. 分析 `10705` / `11073` / `11100` / `11102` 这几类高频上行，它们占客户端流量的绝大部分。
+
+---
+
+## 9. 高频消息的真实身份（补）
+
+把 Top 那些 id 逐个查了 schema，这一局实际发生了不少事：
+
+| id | 名称 | 次数 | 说明 |
+|---|---|---|---|
+| `10705` | `BattleInfoReduce` | 381 | **战斗状态压缩同步**，单条最大 1110 字节 |
+| `11073` | `StateUpdate` | 197 | 客户端上行状态更新（移动/动作） |
+| `11100` | `SkillStart` | 76 | 技能起手 |
+| `11102` | `SkillStop` | 76 | 技能结束 |
+| `11108` | `CreateBullet` | 38 | 发射子弹 |
+| `11110` | `BulletActionChange` | 37 | 子弹行为变化 |
+| `9133` | `WorldObjInteract` | 16 | 世界物体交互（采集/开箱） |
+| `9193` | `WorldEcologyReset` | 30 | 生态重置 |
+| `11234` | `TryCreateWorldObj` | — | 世界物体创建 |
+| `11237` | `TryDeleteWorldObj` | — | 世界物体删除 |
+| `9136` | `WorldObjEnemyInfo` | — | 世界物体敌人信息 |
+| `18030` | `PlayerMallGetDiamondGoodsList` | 9 | **打开了商城**（钻石页） |
+| `18032` | `PlayerMallGetPayGoodsList` | 9 | 商城付费页 |
+| `6551` | `PetEatingFinishNotify` | 60 | 宠物进食完成（S2C） |
+| `11065` | `BatchObjDisappearNtf` | 20 | 批量物体消失（S2C） |
+
+也就是说这一局覆盖了：**进场景 ×2、战斗、技能、子弹、采集交互、商城浏览**。
+覆盖面比预期好得多。
+
+### 9.1 一个重要更正：`MultiCampaignPlayerLoaded` 是 **9596**，不是 9601
+
+```
+9596  CSProtoMultiCampaignPlayerLoaded   req=-   rsp=-
+```
+
+它在 row 1423 出现，紧跟着就是 `C2S 9151 MapLoadFinish`（row 1451）。
+
+这印证了社区实现里的注释「`MultiCampaignPlayerLoaded` 结束场景转场、置 `client_loaded=true`」——
+**但我们的构建里它是 9596**。之前有分析把这个语义对应到 `9601`，
+而本构建的 `9601` 是 `CSProtoRedPointSet`（红点），完全无关。
+
+**结论：`9151` 宣布"场景呈现完成"，`9596` 宣布"多人大厅玩家加载完成"，两者是两个不同阶段。**
