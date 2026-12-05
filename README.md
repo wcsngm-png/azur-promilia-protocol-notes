@@ -68,18 +68,38 @@
 | 帧格式（25B 头 + weak-XOR / Gate GCM） | ✅ 已验证 | 见 `docs/01-wire-format.md` |
 | 握手（X25519 + HKDF + transcript） | ✅ 已验证 | 见 `docs/02-handshake.md` |
 | 登录序列（1001 / 5014 / 5011 / 5001） | ✅ 已验证 | 见 `docs/03-login-sequence.md` |
-| 进场批次（`C2S 9100` 之后的 19 条 S2C） | ✅ 顺序已验证 | 内容大部分仍是空帧 |
-| 客户端场景加载 | ❌ **卡住** | `LoadSceneTask` 停在 11.069%，见 `docs/06-open-questions.md` |
-| 编队 / 玩家实体 | ⏸ 未到达 | 依赖上一步 |
+| 进场批次（`C2S 9100` 之后的 S2C） | ✅ 已验证 | 顺序与条数对齐官方新号抓包 |
+| 客户端场景加载 | ✅ 已打通 | 需进序章图 102；`SceneReady` 稳定出现 |
+| **玩家实体创建** | ✅ **已打通** | **根因是 hero guid 被写死成 1000**，见 `docs/12` |
+| 地形 / 落地 | ❌ **当前卡点** | `SafePosition:Birth` 探测不到地面，角色掉虚空 |
 
-**一句话现状：链路的"协议层"全通了，客户端也已经跑到 Unity 场景加载的最后一步，
-但卡在一个我们看不到判定条件的等待点上。**
+**一句话现状：协议层、登录、场景加载、玩家实体全部打通，角色已经能站在场景里
+（模型、UI、血条、编队都正常）。剩下的是"脚下没有地形"——`9103` 的 `cmd` 没有
+走到客户端设置区域的分支，地形流式加载因此不启动。**
+
+### 已确认的根因（2026-12-05）
+
+`playerpack.py` 里 `HERO_SHAPE` 默认 `legacy`，把英雄 guid 写死成 `GUID_BASE = 1000`。
+真实公式是：
+
+```
+guid = (1 << 56) | (conf_id << 32) | account_id
+```
+
+guid 不对，客户端查不到英雄模型 → `CreateFormationEntity` / `CreateAvatarHero` 从不执行
+→ `SetMainControl` 拿到空实体 → 抛 `ESetMainControl`。修正后这几条全部正常。
+
+> 附带一个坑：`HeroItemInfo.wguid` 是 **uint32**，把 64 位 guid 塞进去会让整包 protobuf
+> 解码失败，表象是 `UnPackPacket failed` / 登录超时 / "连接失败"。
+
+详见 [`docs/12-world-entry-guid-rootcause.md`](docs/12-world-entry-guid-rootcause.md)。
 
 ### 我们没解决的问题（欢迎指教）
 
-* `Flows.LoadSceneTask` 为何停在 `0.1106936`，16 个 `UpdateSource` 只完成 1 个；
-* 官方 `BRGReInit → SceneReady` 只隔 28 帧，我们隔 3000+ 帧；
-* `WorldSceneManager:DuringTransition()` 的触发条件。
+* `9103` 的 `cmd` 取值：客户端 `sceneParser.lua` 只对 `0 (WMCT_ENTER)` / `43` / `19` 有分支，
+  而 `0` 会触发 `NullReferenceException`——缺哪些字段待查；
+* `SafePosition:Birth` 的向下探测范围与层遮罩；
+* 大世界图 100 的 `LoadSceneTask` 为何停在 `0.1106936`（序章图 102 可以走完）。
 
 详见 [`docs/06-open-questions.md`](docs/06-open-questions.md)。
 

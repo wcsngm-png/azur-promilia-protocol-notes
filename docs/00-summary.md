@@ -1,11 +1,37 @@
 # 00 · 项目总览与进度汇总
 
 > 这是唯一一份"读到就能接手"的文档。其它文档是分主题细节，本文是全景 + 状态 + 踩过的坑。
-> 最后更新：2026-12-04 夜（场景加载突破的那一轮）。
+> 最后更新：2026-12-05 夜（玩家实体创建突破的一轮）。
 
 ---
 
 ## 1. 一句话现状
+
+**协议层、登录、场景加载、玩家实体创建——全部打通。角色已经能站在场景里：**
+**模型、UI、血条、小地图、编队全部正常显示。**
+
+现在的唯一卡点是「脚下没有地形」：`SafePosition:Birth` 向下探测不到地面，
+角色掉虚空 → 场景反复重载 → 最终连接失效。
+
+根因方向已经锁定：`9103` 的 `cmd` 没有走到客户端 `rsp_swicthScene`（设置区域）那条分支，
+区域不设置，地形流式加载就不启动。详见 `docs/12-world-entry-guid-rootcause.md`。
+
+### 2026-12-05 的决定性发现：hero guid 被写死成 1000
+
+对比官方成功进世界的 `Player.log` 与我们的日志，发现官方有而我们没有的调用：
+
+```
+官方: LoadFormation -> CreateFormationEntity -> CreateAvatarHero -> OnHeroEntityCreated
+      -> CheckFormationReady -> SetMainControl      OK
+
+我们: LoadFormation -> CheckFormationReady -> SetMainControl   (中间没有创建)
+```
+
+根因：`playerpack.py` 的 `HERO_SHAPE` 默认 `legacy`，把 guid 写死成 `GUID_BASE = 1000`。
+真实公式是 `guid = (1<<56) | (conf_id<<32) | account_id`，差 14 个数量级。
+客户端拿 1000 查不到英雄模型，就不建实体，整条链断掉。
+
+
 
 **协议层全部打通；把新号放进序章场景 102 之后，客户端成功完成了场景加载
 （SceneReady / DuringTransition / CutWorld 全部出现）。
