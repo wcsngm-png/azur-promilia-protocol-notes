@@ -678,3 +678,55 @@ ret
 
 **下一步唯一有意义的方向**：查 `LoadFormation` / `CheckFormationReady` 为什么没把
 主控实体 id 赋成非 0 —— 那是这个环的入口。
+
+---
+
+## 14. FIX-44 实测无效 + ResumePlayerUnit 的状态分支
+
+### 14.1 从 LurukaPS 借来的线索，实测无效
+
+对方 current-world-player.js 里有一条注释："OtherPlayerData 会按 hero slot 索引
+pets 和 pet_cfgid 这两个平行数组"。WorldMapGroup 的 schema 里确实有
+pets(tag 4) 和 pet_cfgid(tag 6)，我们一直没发，于是补齐：
+
+    group: { heros: [...], hero_mid: [...], control: id, pets: [0], pet_cfgid: [0] }
+
+**实测结果：无变化。** CreateMyPlayer 仍为 0，ESetMainControl 仍失败。
+说明该字段不是这条链的必需项，客户端对缺失有兜底。
+
+### 14.2 顺手否掉的另一个猜测
+
+怀疑 9103 里 objs 为空。查证不成立：
+
+    [replay] 世界物体 12 条（真表 worldmap_102）
+    [replay] 9103 403 / 402 字节
+
+worldmap_102.json 有 372 行，取了最近 12 条，确实发出去了。
+
+### 14.3 ResumePlayerUnit 按状态值分三支
+
+    mov rdx,[rbx]
+    mov rax,[rdx+1D8h]      ; 虚调用
+    call rax
+    sub eax,1
+    je  -> 分支 A
+    sub eax,1
+    je  -> 分支 B
+
+状态值来自某个虚方法，我们既不知道它是什么，也不知道正常应该是几。
+
+### 14.4 判断
+
+客户端链已经画到最底层：
+
+    LoadPlayerTask.OnStart
+      -> PlayerUnitAdapter.ResumePlayerUnit      （状态值分支，值未知）
+        -> SwitchToFormationMainControl
+          -> LoadFormation -> CheckFormationReady -> SetMainControl
+            -> set_mainControlEntityId(0)         （id 恒为 0）
+              -> OnMainControlSet
+                -> AttributeService.OnMainControlSet -> ForceSyncPlayerData
+                  -> AttributeService+0x38 查表失败 -> 抛 NRE
+
+服务端能给的数据已经给全，剩下的阻塞点在**客户端内部状态机**，
+不是我们少发了什么。要继续就得拆 PlayerUnit 的状态机，那是另一段工作量。
