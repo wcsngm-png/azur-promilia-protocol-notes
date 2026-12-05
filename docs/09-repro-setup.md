@@ -76,3 +76,40 @@ DHCP 环境下本机 IP 变了，改写目标也得跟着变。建议改写器�
 
 > 本项目的做法是把这些写成了几个 `.bat`，但**不随仓库分发**（它们包含本机路径与本机 IP）。
 > 需要的话按上面四步自己写一份即可，总量不到一百行。
+
+---
+
+## 4. 附：2026-12-05 实测可用的启动配置
+
+> 这一节是"目前真能跑起来"的具体参数，属于经验记录，不是通用方法。
+
+### 4.1 服务端必须的环境变量
+
+```
+AZUR_HERO_SHAPE=real      # ★ 必须。guid 走 (1<<56)|(conf<<32)|pid，不是写死的 1000
+AZUR_MAP_ID=102           # ★ 目前唯一能完成场景加载的地图（序章，unity_dragonbornruin_art）
+AZUR_POINT_ID=10201
+AZUR_ENTRY_OBJS=372       # 世界物体数量，102 全量是 372
+AZUR_MAP_CMD=256          # ★ 不要改成 0，会抛 NullReferenceException
+AZUR_PID=<你的 pid>
+AZUR_ZONE_ID=22
+```
+
+缺 `AZUR_HERO_SHAPE=real` 时的症状：场景能加载、UI 能起来，但
+`CreateFormationEntity` / `CreateAvatarHero` 恒为 0，随后
+`ESetMainControl` 报错、`LoadPlayerTask` 失败、`CreateMyPlayer=0`。
+
+### 4.2 判定"进世界成功"的标志
+
+```bash
+grep -c "CreateFormationEntity" Player.log   # >0  ← 关键
+grep -c "CreateAvatarHero"      Player.log   # >0
+grep -c "ESetMainControl"       Player.log   # 0
+grep -c "SceneReady"            Player.log   # >=1
+```
+
+### 4.3 目前的失败标志
+
+```bash
+grep -c "SafePosition:Birth" Player.log      # >0 表示找不到地面（当前卡点）
+```

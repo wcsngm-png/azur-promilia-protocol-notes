@@ -116,3 +116,33 @@ L_Const.WorldMapCmdType = { WMCT_ENTER = 0, WMCT_MOVE = 1, ... }
 差异直接导致：主角选错、出生点查不到、`area_id` 编造、`system_unlock` 只有 193 条（真表 244 条）。
 
 **先确认表是全的，再谈协议。** 表不全时看到的一切"协议问题"都可能是数据问题。
+
+---
+
+## 追加（2026-12-05）：两条新的已证伪假设
+
+### 「`9103` 的 `cmd` 应该是 0」——错
+
+依据看起来很强：客户端 Lua `sceneParser.lua` 里
+`if data.cmd == L_Const.WorldMapCmdType.WMCT_ENTER then ... rsp_swicthScene ...`，
+而 Lua 枚举 `WMCT_ENTER = 0`。
+
+**但这是把层级搞错了**：`9103` 在客户端里先由 C# 的
+`SceneService:EnterSceneInternal(WorldMapNotify)` 消费，Lua 只是其中一条支路。
+
+两条反证：
+
+1. 参考实现 LurukaPS 用的是 `WORLD_MAP_CMD_ENTER = 256`，并注明
+   "Only 49/256 enter a SceneProxy"；
+2. 实测把 `AZUR_MAP_CMD` 改成 0 之后，客户端直接抛 `NullReferenceException`，
+   加载条从「卡一半」退化到 **0%**。
+
+**结论：`cmd` 保持 256，不要再改。**
+
+### 「进场批次可以按官方新号抓包精简到 17 条」——错
+
+拿官方新号首登抓包里 `C2S 9100` 之后的 17 条当作模板精简，结果 100 和 251 全部
+`LoadSceneTask` 超时（`加载进度:0.0818` / `0.1106936`），连小房间都进不去。
+恢复 23~25 条之后，102 才能稳定 `SceneReady`。
+
+**教训：官服批次是"它那一刻需要什么"，不是"你必须发什么"。少发会卡住，多发的空帧无害。**
