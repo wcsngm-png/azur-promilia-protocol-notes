@@ -514,3 +514,59 @@ LoadPlayerTask:OnStart
    逐个看哪个往 +0x40 写。
 
 这条路是确定性的，但**每次都要几轮反汇编**，不像改字段那样一轮一测。
+
+---
+
+## 13. 顺手做出来的工具：`tools/il2cpp_resolve.py`
+
+这一轮反汇编能推进，靠的是把"名字 → 地址"这一步自动化。我把它整理成了可复用的脚本：
+
+```bash
+python tools/il2cpp_resolve.py --list-types PlayerData      # 模糊找类型
+python tools/il2cpp_resolve.py --type MyPlayerData          # 列出该类型全部方法 + 地址
+python tools/il2cpp_resolve.py --find MainControl           # 全库搜方法名
+python tools/il2cpp_resolve.py --type MyPlayerData --method GetHeroEntity --disasm 20
+```
+
+实测输出：
+
+```
+module: count=228965 methodPointers=0x190A12160
+Azur.Gameplay.PlayerModule.MyPlayerData  type#21887
+   idx=170973  0x18452D560   .text   Initialize
+   idx=170974  0x18452B6D0   .text   Clear
+   idx=170975  0x18452DAD0   .text   ResetUnitData
+   idx=170976  0x18452C4D0   .text   GetIsNewPlayer
+   ...
+   idx=170982  0x18452C1B0   .text   GetHeroEntity   <--
+   idx=170983  0x18452C2D0   .text   GetHeroEntity   <--
+```
+
+**需要的两个输入文件不随仓库分发**（都是客户端派生物）：
+
+```
+out/global-metadata.public.dec.dat    解密后的 metadata（v31）
+refs/m1-disasm/GameAssembly.dll       客户端主程序集
+```
+
+脚本里把本构建的实测常量都写死了，并注明校验方式：
+
+```
+Il2CppTypeDefinition   = 88 字节（不是 92）
+Il2CppMethodDefinition = 36 字节（不是 32）
+Assembly-CSharp 的 module 在 file 0xDA76FC0，methodPointers = 0x190A12160
+image#0 的数组下标 == 全局方法下标（免换算）
+```
+
+### 13.1 这一轮顺带否掉的两条线
+
+| 尝试 | 结果 |
+|---|---|
+| `ResetUnitData` 是字典的填充点 | **不是**。它先 `mov rcx,[r14+40h]` 取集合，然后循环对每个 item 调 `0x184529B60/0x184529810`（重建），说明字典是被这两个 adder 填的，而 item 来自外部集合 |
+| `SetHeroEntity` 是写入点 | **不是**。它属于 `Lens.Gameplay.Modules.BigWorld.MountData` / `MountEntity`，是**坐骑**相关的，和玩家英雄字典无关 |
+
+### 13.2 下一步的落点
+
+`0x184529B60(item, 0)` 和 `0x184529810(item, 0)` 是 `ResetUnitData` 里逐个调用的两个 adder。
+**先看这两个函数往哪个偏移写**——如果写的就是 `+0x40`，那"字典的 key 来自 item 的哪个字段"
+就能确定，进而知道该在哪个消息里补什么数据。
