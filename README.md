@@ -96,8 +96,10 @@ guid 不对，客户端查不到英雄模型 → `CreateFormationEntity` / `Crea
 
 ### 我们没解决的问题（欢迎指教）
 
-* `9103` 的 `cmd` 取值：客户端 `sceneParser.lua` 只对 `0 (WMCT_ENTER)` / `43` / `19` 有分支，
-  而 `0` 会触发 `NullReferenceException`——缺哪些字段待查；
+* **`9105 WorldMapPointSync` 下发的出生点列表是错的**：现在只发 `u32s: [100]`，
+  而进的是地图 102（正确点是 `10201/10203/...`）。`SafePosition:Birth` 探测失败与此高度相关；
+* 缺失的消息族：`CSProtoTaskSync`（左上角任务栏占位串就是这个）、`CampaignInfoSync`、
+  `TrialDatas`、`PlayableSync`、`CurMultiCampaignInfoSync`；
 * `SafePosition:Birth` 的向下探测范围与层遮罩；
 * 大世界图 100 的 `LoadSceneTask` 为何停在 `0.1106936`（序章图 102 可以走完）。
 

@@ -114,11 +114,17 @@ SceneReady              10
 | 出生点坐标错了 | **不是**。`102/10201 = (579.36, 105.38, 244.55)`，最近的物体 `600393` 在 `(578.9, 106.5, 244.6)`，水平距离 0.5m |
 | area_id 错了 | **不是**。`area_id_for(102,10201)=102000`，在 `world_area` 表里真实存在，`worldmap_102` 有 304 行属于它 |
 | 世界物体发少了 | **不是**。从 12 加到了 **372（全部）**，仍然掉 |
-| 出生点 Y 太高 | **不是**。压到 98m 仍然掉，而且日志显示客户端把坐标改成了 `pos:(289...)`，不是我们给的 579 |
+| 出生点 Y 太高 | **不是**。压到 98m 仍然掉。日志里出现过 `pos:(289...`，与我们给的 579 不符，含义待查 |
 | 换小地图就没问题 | **不是**。251（夏露露村房间）连加载都完不成（`LoadSceneTask` 超时） |
 | 换大世界 100 | **不是**。卡在 `加载进度:0.1106936`，与今天最早的症状完全一致 |
 
-### 2.3 关键线索：`cmd` 决定一切
+### 2.3 关于 `cmd` 的一条**已作废**的推断
+
+> 本节最初的结论（cmd 应该是 0）**是错的**，证据与更正见第 6.0 节。
+> 下面保留原文仅作记录，不要照着改代码。实测 `cmd=0` 会让客户端抛
+> `NullReferenceException`、加载条退到 0%；参考实现 LurukaPS 用的也是 256/49。
+
+原始推断如下：
 
 客户端 `ui/auxiliary/parser/sceneParser.lua` 的 `socket_9103`：
 
@@ -220,25 +226,93 @@ end
 
 ## 6. 下一步（按优先级）
 
-### 路线 A：修掉 `cmd=0` 的 NRE（推荐）
+### 6.0 一处必须先更正的判断（2026-12-05 夜）
 
-只有 `cmd=0` 会调用 `rsp_swicthScene` 设置区域，而**区域不设置，地形就不会流式加载**。
-这是"没地面"最可能的根因。做法：
+本文最初把"没地面"归因为 **`9103` 的 `cmd` 应该是 0**，依据是客户端 Lua：
 
-1. 在私服上用 `AZUR_MAP_CMD=0` 复现 NRE，抓完整堆栈（看是 `switchScene` 还是后面的调用）；
-2. 按 `ui/store/area/*.lua` 把 `switchScene` 需要的字段补齐；
-3. 补齐后确认 `9103` 能让客户端设置区域。
+```lua
+if data.cmd == L_Const.WorldMapCmdType.WMCT_ENTER then   -- Lua 枚举 WMCT_ENTER = 0
+  L_AreaStore:rsp_swicthScene(data)
+```
 
-### 路线 B：换到官方同款场景验证
+**这个判断是错的**，两条证据：
 
-官方抓包里可用的场景：`unity_forestfield_art`（100，大世界）、`unity_charluluvillage_art`（200/201）、
-`unity_charluluroom_art`（251）。目前 251 加载不完（可能与 `cmd` 同因），
-100 卡 11.07%。先解决加载，再谈地形。
+1. **参考实现 LurukaPS 用的是 256/49**（`src/handlers/world.js`）：
+
+   ```js
+   export const WORLD_MAP_CMD_ENTER = 256
+   // Only 49/256 enter a SceneProxy.
+   if (![WORLD_MAP_CMD_ENTER, 49].includes(cmd)) cmd = WORLD_MAP_CMD_ENTER
+   if ([WORLD_MAP_CMD_ENTER, 49, 19].includes(cmd)) beginSceneTransition(...)
+   // EnterScene/CutWorld for cmd 49/256; a bare ACK cannot dismiss the UI.
+   ```
+
+   对方是跑通的实现，"Only 49/256 enter a SceneProxy" 是它的实测结论。
+
+2. **实测证伪**：我们改 `AZUR_MAP_CMD=0` 之后，客户端直接抛
+   `NullReferenceException`，加载条从"卡一半"退化到 **0%**。
+
+**为什么会误判**：客户端是 IL2CPP，`9103` 先被 C# 的 `SceneService:EnterSceneInternal(WorldMapNotify)`
+消费（这个函数名在我们的调用栈里出现过），Lua 的 `socket_9103` 只是其中一条支路。
+用 Lua 的分支条件去反推"必须发 0"，是把层级搞错了。
+
+**结论：`cmd = 256` 保持不变，不要再改。**
+
+---
+
+### 路线 A（新）：`9105 WorldMapPointSync` 下发的是错的出生点
+
+这是目前证据最硬的一条。
+
+服务端代码里 `9105` 只有一处真正发送（5001 之后的主动推送），内容是：
+
+```python
+(9105, lambda kk: {'u32s': [100]})     # 只声明了出生点 100
+```
+
+而 `9105 CSProtoWorldMapPointSync` 的语义是**已解锁出生点列表**，
+参考实现里它是 `worldSync` 的第一条推送：
+
+```js
+c.push('CSProtoWorldMapPointSync', { u32s: w.points })
+```
+
+我们进的是地图 **102**，正确的出生点应该是 `10201 / 10203 / ...`（`world_borthpos` 里 cityId=102 有 11 个），
+而 `SafePosition:Birth` 报的正是"出生点"相关的探测失败。
+
+**待验证假设：客户端从 `9105` 拿到的出生点列表里没有当前地图的点，导致落地判定失败。**
+
+做法：
+1. 把 `9105` 改成按当前 `map_id` 从 `world_borthpos` 取真实点号列表；
+2. 把它放进进场批次（官方抓包里 9105 出现在进图前后）；
+3. 测试 `SafePosition` 是否归零。
+
+### 路线 B：补齐 `worldSync` 缺失的消息族
+
+对照 LurukaPS `worldSync()` 的完整推送清单，我们缺的不止一条：
+
+| 消息 | 我们 | 说明 |
+|---|---|---|
+| `CSProtoWorldMapPointSync` (9105) | 只发 `[100]` | 出生点列表，见路线 A |
+| `CSProtoWorldMapMarkListSync` (9126) | 有代码但被 `AZUR_ENTRY_EXTRA=0` 关掉 | 地图标记 |
+| `CSProtoSyncPlayerData` (5008) | ✅ 发 | |
+| `CSProtoTrialDatas` | ❌ 无 | 试炼 |
+| `CSProtoCampaignInfoSync` | ❌ 无 | 战役/剧情进度 |
+| `CSProtoTaskSync` | ❌ 无 | 任务（左上角任务栏空着就是这个） |
+| `CSProtoPlayableSync` | ❌ 无 | 可玩角色 |
+| `CSProtoCurMultiCampaignInfoSync` | ❌ 无 | 多人战役 |
+| `CSProtoHeroAttrInfoSync` (10006) | ✅ 发 | |
+| `CSProtoWorldMapSync` (9103) | ✅ 发 | |
+| `CSProtoObjBattleInfoSync` (10009) | ✅ 发 | |
+| `CSProtoWorldCheckpointSync` (9147) | ✅ 发 | |
+| `CSProtoSceneModeChange` (11055) | ✅ 发 | |
+
+**左上角任务栏显示"紧密锣鼓准备中"（占位串）**，就是因为 `CSProtoTaskSync` 从来没发过。
 
 ### 路线 C：反汇编 `SafePosition` 的探测逻辑
 
 看它的向下探测范围和层遮罩，判断到底是"没地形"还是"探测范围太小"。
-已有工具 `tools/il2cpp_resolve.py` 可直接定位。
+工具：`tools/il2cpp_resolve.py`（名字 -> 地址，本构建已验证可用）。
 
 ---
 

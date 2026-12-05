@@ -13,8 +13,10 @@
 现在的唯一卡点是「脚下没有地形」：`SafePosition:Birth` 向下探测不到地面，
 角色掉虚空 → 场景反复重载 → 最终连接失效。
 
-根因方向已经锁定：`9103` 的 `cmd` 没有走到客户端 `rsp_swicthScene`（设置区域）那条分支，
-区域不设置，地形流式加载就不启动。详见 `docs/12-world-entry-guid-rootcause.md`。
+根因方向：`9105 WorldMapPointSync` 下发的出生点列表不对（现在只发 `[100]`，而进的是地图 102，
+正确应是 `10201/10203/...`），客户端的 `SafePosition:Birth` 因此找不到合法落地点。
+另外还缺 `CSProtoTaskSync` / `CampaignInfoSync` / `TrialDatas` / `PlayableSync` 等消息族。
+详见 `docs/12-world-entry-guid-rootcause.md` 第 6 节。
 
 ### 2026-12-05 的决定性发现：hero guid 被写死成 1000
 
