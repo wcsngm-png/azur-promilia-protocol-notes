@@ -617,3 +617,64 @@ je   -> 直接返回           ; 查不到就静默返回
 
 这解释了：为什么 `10006`（按 hero guid）能消掉一部分"Player data is null"，
 却仍然让 `OnMainControlSet` 失败——**两个不同的 key 空间**。
+
+### 13.6 属性容器的来源查清了（`AttributeService+0x38`）
+
+扫了 `AttributeService` 全部方法，找"真正写这个字段"（排除 `[rsp+38h]` 栈槽）的指令：
+
+```
+idx=8592  AddAttributeWatcher        0x182F544B2   mov [rbx+38h], r14
+idx=8596  RegisterEntityWatchers    0x182F59DA0   mov [rsi+38h], rdx
+idx=8621  .ctor                     0x182F5A2B3   mov [rdi+38h], rbx   ← 构造函数里 new
+```
+
+再加上"`mov rcx,[rXX+38h]` 之后紧跟 call"的扫描，确认 `0x1884CB370` 就是
+`Dictionary.TryGetValue`（`ForceSyncPlayerData` 和 `AttributeChangeNotifier` 都在用它）。
+
+**完整链条：**
+
+```
+实体被创建 / 注册
+  → RegisterEntityWatchers(实体)
+      → AddAttributeWatcher(实体)          ; [AttributeService+38h][key] = watcher
+  → 之后 OnMainControlSet → ForceSyncPlayerData 才能 TryGetValue 命中
+```
+
+**所以 `+0x38` 那个字典的写入完全由"实体注册"驱动，不是某条网络消息直接写的。**
+这也解释了为什么改 `10006` / `11064` 都无效——**实体根本没被创建**，注册流程压根没跑。
+
+### 13.7 `GetIsNewPlayer` 读的字段
+
+```asm
+mov  rax,[rbx+70h]          ; MyPlayerData+0x70
+test rax,rax
+je   -> NRE
+movzx eax, byte ptr [rax+90h]   ; 返回 [this+0x70]+0x90 这个 byte
+ret
+```
+
+也就是"是否新号"由 `MyPlayerData+0x70` 那个对象的 `+0x90` 字节决定。
+如果它是 1，客户端可能走"新号/引导"分支而**不创建实体**。
+
+这条目前只是可疑，还没证实——要证实得找到谁写 `[+0x70]+0x90`。
+
+### 13.8 到目前为止的完整结论
+
+```
+服务端能做的都做了（9103/5008/5001/10006/10009/10800/11064 都有真实内容），
+但客户端的 CreateMyPlayer 从未被调用：
+
+  LoadPlayerTask.OnStart
+    → ResumePlayerUnit → SwitchToFormationMainControl
+    → LoadFormation → CheckFormationReady → SetMainControl
+    → set_mainControlEntityId(0)         ← **id 是 0**
+    → OnMainControlSet 事件
+    → AttributeService.OnMainControlSet → ForceSyncPlayerData
+    → 查 AttributeService+0x38 失败 → 抛 NRE
+
+而 AttributeService+0x38 只在"实体注册"时被写，
+实体注册又依赖 CreateMyPlayer —— **鸡生蛋问题**。
+```
+
+**下一步唯一有意义的方向**：查 `LoadFormation` / `CheckFormationReady` 为什么没把
+主控实体 id 赋成非 0 —— 那是这个环的入口。
