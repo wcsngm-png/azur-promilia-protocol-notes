@@ -422,3 +422,95 @@ CreateMyPlayer              0    ← 核心阻塞未变
 **剩下的唯一出路是反汇编 `MyPlayerData`**，看 `set_mainControlEntityId` 之后那个 handler
 到底按什么 key 查哪个容器。前置条件是先打通 `Il2CppMetadataUsage`
 （日志字面量的引用不是立即数，见第 10.4 节）。
+
+---
+
+## 12. 反汇编突破：`Assembly-CSharp` 的方法解析跑通了
+
+前面在 `UpdateSource`（`AzurFramework.dll`，image#38）上卡住，是因为下标要减去 image 方法起点，
+而四种判据都失效。这一轮换了思路：**挑 image#0 的类型**，下标免换算，一次就通。
+
+### 12.1 可用的解析器
+
+```
+Il2CppCodeGenModule @ file 0xDA76FC0
+  count = 228,965
+  methodPointers = 0x190A12160
+数组下标 == 全局方法下标（image#0，methodStart 从 0 开始）
+```
+
+校验方式沿用之前那套：同一个类的方法，IL2CPP 类初始化 GUARD 字节应当连续。
+`MyPlayerData` 的四个方法正好给出 `[0x1914F0805] / [06] / [07] / [08]`，顺序正确。
+
+### 12.2 `MyPlayerData` 的方法表
+
+```
+Initialize  Clear  ResetUnitData  GetIsNewPlayer
+GetFormationHero ×3   GetPetEntity ×2   GetHeroEntity ×2
+GetPlayerMainControl  GetPlayerIsRidingMount  GetPlayerIsInRidingFlow
+GetPlayerIsMountTransitioning  TryGetMountSpeed  GetIsSwimming
+```
+
+### 12.3 `GetHeroEntity(int uuid)` —— "Player data is null" 的来源
+
+```asm
+mov  rcx,[rbx+40h]        ; this+0x40 = Dictionary<uuid, entity>
+call 0x187FAA160h         ; Dictionary.TryGetValue(key, out value)
+test al,al
+je   -> 返回 null          ; ← 客户端随后打 "Player data is null uuid:{0}"
+```
+
+**客户端维护着 `MyPlayerData+0x40` 这个 "uuid → 实体" 的字典，我们的 uuid=1000 不在里面。**
+
+### 12.4 `CreateMyPlayer` 的真实结构（这里推翻了一个假设）
+
+```asm
+; 进入后先做一次检查
+xor  edx,edx
+call 0x1845393C0h          ; 读 this+0x10 -> +0x10 这个 int
+test eax,eax
+jne  ok
+   mov edx,67h             ; 错误码 0x67 = 103
+   call 0x18691AC30h       ; 打日志
+ok:
+mov  rdi,[rbx+10h]         ; 一个"玩家数据"对象
+mov  rsi,[rbx+18h]         ; 一个"玩家单位管理器"
+mov  eax,[rdi+10h]         ; 那个 int
+mov  edx,eax
+mov  rcx,rsi
+call 0x188465FA0h          ; ★ 真正的创建动作
+```
+
+**关键更正：那个检查失败只打日志 0x67(103)，然后继续执行 —— 不是致命分支。**
+所以之前"int 必须非零否则不创建"的推断是错的；把 `basic_info.map_id` 从 100 改成 102
+（与序章场景一致）这件事本身是对的（数据一致性），但**不是卡点**。
+
+实测也印证：改完 `CreateMyPlayer` 仍是 0，错误集合没有任何变化。
+
+### 12.5 目前能确定的因果链
+
+```
+LoadPlayerTask:OnStart
+ → ResumePlayerUnit → SwitchToFormationMainControl
+ → FormationComponent.LoadFormation → CheckFormationReady → SetMainControl
+ → MyPlayerData:set_mainControlEntityId(Int32)
+ → OnMainControlSet 事件 fired
+ → AttributeService.OnMainControlSet 里 call 0x181CF7780h(0) 返回 null
+   → call 0x1810B6140h  （IL2CPP 抛 NullReferenceException 的辅助函数）
+```
+
+`AttributeService.OnMainControlSet` 里那个 `xor ecx,ecx; call ...` —— **参数是 0**，
+拿回来是 null 就直接抛。所以"主控实体 id 为 0"这条仍然成立，
+而它之所以是 0，是因为 `MyPlayerData+0x40` 那个字典里没有实体。
+
+### 12.6 下一步（唯一还剩下的方向）
+
+**找出谁往 `MyPlayerData+0x40` 那个字典里写条目。**
+它是 `Dictionary<ulong, 实体>`，写入点必然在某个网络消息处理函数里。
+可用的手段：
+
+1. 在 `.text` 里搜对 `[reg+40h]` 的 `Dictionary.Add/Insert` 调用（配合已知的 Dictionary 方法地址）；
+2. 或者反过来：列出所有 `PlayerModule` 命名空间下带 `OnRecv` / `Sync` / `OnSync` 的方法，
+   逐个看哪个往 +0x40 写。
+
+这条路是确定性的，但**每次都要几轮反汇编**，不像改字段那样一轮一测。
