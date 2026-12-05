@@ -205,3 +205,74 @@ row 1354,1492,1680,1698,1729,1760,1810,1841,1862,1929,1944,2055,2183,2234,2252,2
 而本构建的 `9601` 是 `CSProtoRedPointSet`（红点），完全无关。
 
 **结论：`9151` 宣布"场景呈现完成"，`9596` 宣布"多人大厅玩家加载完成"，两者是两个不同阶段。**
+
+---
+
+## 10. 主控实体生成这一段：五次尝试的对照（2026-12-05 下午）
+
+场景加载通了之后，卡点前移到 `LoadPlayerTask`：客户端**不生成主控英雄实体**，
+`CreateMyPlayer` 恒为 0。下面是五次尝试的完整对照，按发现顺序。
+
+### 10.1 客户端调用栈（读日志得到的确切链路）
+
+```
+LoadPlayerTask:OnStart()
+ → PlayerUnitAdapter:ResumePlayerUnit()
+ → SwitchToFormationMainControl()
+ → PlayerManager:TriggerEvent(OnLoadFormation)
+ → FormationComponent:LoadFormation() → CheckFormationReady() → SetMainControl()
+ → MyPlayerData:set_mainControlEntityId(Int32)
+ → ◆ OnMainControlSet fired            ← 事件确实触发了
+ → [Error] EPlayerEvent.ESetMainControl ← handler 内部抛错
+```
+
+**关键：`OnMainControlSet` 已经 fired，说明编队/主控切换流程走通了，
+只是 handler 在最后一步拿不到实体。**
+
+### 10.2 五次尝试
+
+| 编号 | 改动 | 结果 |
+|---|---|---|
+| FIX-38 | `10006` 改发**单条** `SCHeroAttrInfoSync`（guid=1000, conf=199001）。 原来 `hero_attr_sync()` 一次造 18 个英雄、conf_id 取表前 18 行，与 `5001` 下发的英雄对不上 | `Player data is null` 从 2 变 0（**有效**） |
+| FIX-39 | `11064` 带上 `SCObjAppear.player`（`MapViewOtherPlayerInfo`：player_id / player_info / hero / hero_attr） | 同上；`ESetMainControl` 仍失败，多一句良性的 `is self, not other player` |
+| FIX-40 | 恢复 `10009 ObjBattleInfoSync`，带 `uuid=1000, hp=10000` 一条真实条目（FIX-34 曾因空帧触发 Lua `pairs(nil)` 整条删掉） | 无效 |
+| FIX-41 | `is_client_create=True`、去掉 `player` | **反而更差**：客户端报 `服务器发送的SCObjAppear数据有误，player为null` |
+| FIX-42 | 回退到 FIX-39 形状（`is_client_create=False` + 完整 `player`） | 与 FIX-39 等价；`Player data is null` 在**同一份代码**下一轮 0、一轮 2 → **时序相关** |
+
+### 10.3 得到的确定结论
+
+1. **`SCObjAppear.player` 是必须的。** 缺了它客户端明确报 `player为null`；
+   带上之后那句 `is self, not other player` 只是 `MultiTeam` 模块说"我方玩家不走别人的同步路径"，
+   **不影响主流程**；
+2. **`10006` 必须是单条、guid/conf 与 `5001` 对齐**，否则客户端按 uuid 查不到；
+3. `CreateMyPlayer` 始终为 0，说明**还缺一条能触发"创建本地玩家实体"的消息**，
+   而它不在上述任何一条里。
+
+### 10.4 试过但失败的确定性路线（留给后来者）
+
+想顺着日志字面量反查代码，走到第三步卡住：
+
+```
+1. 在 metadata 字面量池里找到 "Player data is null"      ✓ 池偏移 920228
+2. 反查 stringLiteral 表 -> literal index 27620          ✓（长度 28，实际是带变量的格式串）
+3. .text 里搜引用它的指令（mov ecx, 27620）              ✗ 命中 0
+4. .text 里搜该 4 字节立即数本身                          ✗ 命中 0
+```
+
+**说明这版 IL2CPP 不是用"立即数传字面量索引"**，而是走 `Il2CppMetadataUsage` 表间接引用。
+要走通得再拆一层用法表（`GetStringLiteralFromIndex` 的调用点），不是短时间能完成的。
+
+### 10.5 还没试的方向（估计是盲猜）
+
+* `agent_type` 的正确取值（`Azur.Gameplay.World.Service.AgentType` 是静态类，成员值是整数常量，
+  没在字符串表里出现，猜不到）；
+* `11234 TryCreateWorldObj`（官服在 9151 之后推 217 字节）；
+* `10705 BattleInfoReduce`（官服整局 381 次，最大 1110 字节，是战斗状态压缩同步）。
+
+### 10.6 建议的下一条路
+
+**先打通 `Il2CppMetadataUsage`，再反汇编 `MyPlayerData` 的查找方法**，
+看它到底按什么 key 查哪个容器。`MyPlayerData` 在 `Assembly-CSharp`（image#0），
+下标免换算，比上次拆 `LoadSceneTask` 更容易。
+
+方法论见 `docs/10-client-flow-methods.md`。

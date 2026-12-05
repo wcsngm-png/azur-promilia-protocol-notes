@@ -8,8 +8,10 @@
 ## 1. 一句话现状
 
 **协议层全部打通；把新号放进序章场景 102 之后，客户端成功完成了场景加载
-（SceneReady / DuringTransition 都出现了），这是整个项目第一次真正进入场景。
-现在卡在下一个层次：主控英雄实体没有生成（CreateMyPlayer=0）。**
+（SceneReady / DuringTransition / CutWorld 全部出现）。
+现在卡在下一个层次：主控英雄实体没有生成（CreateMyPlayer=0），
+调用栈已定位到 `FormationComponent:SetMainControl → ESetMainControl 事件 handler 内部抛错`。
+五次尝试的对照见 docs/11 第 10 节。**
 
 ### 突破前后的对照
 
