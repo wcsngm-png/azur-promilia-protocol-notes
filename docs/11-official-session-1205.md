@@ -570,3 +570,50 @@ image#0 的数组下标 == 全局方法下标（免换算）
 `0x184529B60(item, 0)` 和 `0x184529810(item, 0)` 是 `ResetUnitData` 里逐个调用的两个 adder。
 **先看这两个函数往哪个偏移写**——如果写的就是 `+0x40`，那"字典的 key 来自 item 的哪个字段"
 就能确定，进而知道该在哪个消息里补什么数据。
+
+### 13.3 追到了真正的抛错点：`AttributeService.ForceSyncPlayerData`
+
+`AttributeService.OnMainControlSet` 的最后一条指令是 `jmp 0x182F55F20h`，
+也就是**尾调用 `ForceSyncPlayerData`**。它的主体（去掉类初始化模板后）：
+
+```asm
+call 0x182F55150h         ; 前置检查，返回 bool
+test al,al
+je   -> 直接返回
+
+test rdi,rdi              ; rdi = arg2（事件参数）
+je   0x182F562F7          ; ← 空指针分支（"Player data is null" 应该在这里）
+mov  rax,[rdi+130h]       ; arg2 -> field_0x130
+je   0x182F562F7
+mov  rcx,[r14+38h]        ; this -> field_0x38   ← **就是这个容器**
+je   0x182F562F7
+mov  rdx,[rax+390h]      ; key = [[arg2+0x130]+0x390]
+lea  r8,[rsp+108h]        ; out
+call 0x1884CB370h         ; TryGetValue(key, out)
+test al,al
+je   -> 直接返回           ; 查不到就静默返回
+```
+
+**结论：`AttributeService+0x38` 是一个按 key 索引的容器，key 取自事件参数，
+里面没有我们那个实体，所以查不到 → 走 `0x182F562F7` 的报错分支。**
+
+这解释了为什么 `10006 HeroAttrInfoSync`（我们发的 guid=1000）没能解决问题：
+要么 key 不是 1000（可能是**场景实体 id**，而不是英雄 guid），
+要么写入这个容器的时机/条件没满足。
+
+### 13.4 再往下要查的两件事
+
+1. **`AttributeService+0x38` 由谁写入** —— 这是关键。它的 key 空间是什么
+   （英雄 guid？场景实体 id？`agent_uid`？）决定了我们该补哪条消息；
+2. `0x1884CB370h` 是 `TryGetValue`，可以从它的泛型实例反推 key 的实际类型
+   （`ulong` vs `uint`）。
+
+### 13.5 一个可以直接试的假设
+
+我们发 `11064` 时 `agent_uid = _main_hero_guid = 1000`，
+而 `SCObjAppear` 的 `obj` 字段（`ObjAppearData`）我们**一直没填**。
+如果客户端把 `obj.obj_id` 或它内部的某个 id 当作"场景实体 id"，
+那 `AttributeService+0x38` 的 key 就可能是**那个 id**，而不是 1000。
+
+这解释了：为什么 `10006`（按 hero guid）能消掉一部分"Player data is null"，
+却仍然让 `OnMainControlSet` 失败——**两个不同的 key 空间**。
