@@ -49,13 +49,13 @@ guid = (1 << 56) | (conf_id << 32) | account_id
 
 | 用途 | 路径 |
 |---|---|
-| 项目根 | `G:\DSH WorkSpace\AzurPromilia` |
+| 项目根 | `<项目根>` |
 | 私服主程序 | `work/server/kcp_replay.py` |
 | 协议表 | `work/server/schema.py` + `out/dump/proto_index.json` |
 | 编码器 | `work/server/pbcodec.py`（自实现 protobuf 线格式）|
 | 内容生成 | `work/server/content.py` |
 | 玩家数据 | `work/server/playerpack.py` |
-| 客户端日志 | `C:\Users\<user>\AppData\LocalLow\manjuu\AzurPromilia\Player.log` |
+| 客户端日志 | `<LOCALAPPDATA>\..\manjuu\AzurPromilia\Player.log` |
 | 服务端日志 | `out/_srv.log`（手动启动时重定向到这里）|
 | 客户端 Lua 源码 | `refs/PotRooms__AzurPromiliaData/Lua/src/` ← **权威契约** |
 | 真表数据 | `refs/AzurPromiliaDataXZ/CN/tables/` |
@@ -107,7 +107,7 @@ docs/80-项目状态总览.md / 29-当前进度与能力边界.md
 ## 4. 怎么起服务（当前唯一可用配置）
 
 ```bash
-cd /g/DSH WorkSpace/AzurPromilia
+cd <项目根>
 
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 export AZUR_LOGIN_REPLY=1
@@ -184,12 +184,12 @@ c.push('CSProtoWorldMapPointSync', { u32s: w.points })
 | 仓库 | 地址 | 内容 |
 |---|---|---|
 | 公开研究仓库 | `https://github.com/wcsngm-png/azur-promilia-protocol-notes` | 协议、抓包方法论、工具、脱敏文档（25 文件）|
-| 本地工作区 | `G:\DSH WorkSpace\AzurPromilia` | 全部实现、真表、客户端 Lua、日志（**不公开**）|
+| 本地工作区 | `<项目根>` | 全部实现、真表、客户端 Lua、日志（**不公开**）|
 
 公开仓库推送需要代理：
 
 ```bash
-cd "/g/DSH WorkSpace/azur-promilia-protocol-notes"
+cd <本仓库>
 git -c "http.proxy=http://127.0.0.1:7890" -c "https.proxy=http://127.0.0.1:7890" push
 ```
 
