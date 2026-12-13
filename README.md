@@ -88,19 +88,26 @@
 
 ---
 
-### 成果截图 / Screenshots（2026-12-06 早期里程碑）
+### 成果截图 / Screenshots（2026-12-12 实机展示）
 
-![world](images/screenshot-world-1206.jpg)
+![大世界实机画面](images/screenshot-world-1212.jpg)
 
-*早期大世界进图与 UI 渲染验证截图。*
+*大世界骑乘奇波坐骑实机画面：编队、任务、动作交互、坐骑轮盘与血条正常渲染。*
 
-<details><summary>主界面 / 角色页（点击展开）</summary>
+<details><summary>更多界面截图（角色养成 / 抽卡 / 商城，点击展开）</summary>
 
-![menu](images/screenshot-journey-1206.jpg)
+#### 角色面板与装备养成
+![角色数据面板](images/screenshot-hero-1212.jpg)
+
+#### 观测（抽卡）系统
+![抽卡界面](images/screenshot-gacha-1212.jpg)
+
+#### 商城与角色装扮
+![商城页面](images/screenshot-mall-1212.jpg)
 
 </details>
 
-> 截图已对 UID / 延迟数值打码；画面美术版权归《蓝色星原：旅谣》权利方所有，仅作研究进度说明，**非商业用途**，
+> 截图已对左下角 UID / 延迟数值打码；画面美术版权归《蓝色星原：旅谣》权利方所有，仅作研究进度说明，**非商业用途**，
 > 如权利人要求将立即删除。详见 [`images/README.md`](images/README.md)。
 
 ---
