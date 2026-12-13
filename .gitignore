@@ -7,13 +7,17 @@
 *.bundle
 *.res
 
-# 不收录密钥（见 configs/wire-key.json.README）
+# 不收录密钥与个人配置（见 configs/wire-key.json.README）
 configs/wire-key.json
+configs/official_target.json
 
-# 不收录数据表（体量大且涉及版权）
+# 不收录数据表与本地存档（体量大且涉及版权/隐私）
 tables/
 NewTable/
 MasterData/
+refs/
+server/data/
+*.bak*
 
 # 常规
 node_modules/

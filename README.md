@@ -3,7 +3,7 @@
 `https://github.com/wcsngm-png/azur-promilia-protocol-notes`
 
 > 一个关于《蓝色星原：旅谣》(Azur Promilia) 客户端与服务端通信协议的**逆向分析记录**，
-> 以及配套的抓包分析工具。**不是**可用的私服，**不含**任何游戏资产或数据表。
+> 以及配套的抓包分析工具与实验性 Python 服务端源码（`server/`）。**不含**任何游戏资产、数据表、密钥、抓包文件或真实账号数据。
 
 ---
 
@@ -61,29 +61,38 @@
 
 ## 当前进度 / Status
 
-目标：让**真实客户端**（`P3_CN_OB1.0-Client-PC-Release_51.139`）连上自建服务端并进入大世界。
+**最新进展（2026-12-13 更新）**：协议层、登录进图、大世界核心探索与战斗、养成、抽卡、商店、活动及常驻委托副本均已打通基本闭环（详见 [`docs/16-1213-progress.md`](docs/16-1213-progress.md)）。
 
-| 环节 | 状态 | 说明 |
-|---|---|---|
-| 传输层（KCP over UDP 2001） | ✅ 已验证 | 与官方抓包逐字节比对 |
-| 帧格式（25B 头 + weak-XOR / Gate GCM） | ✅ 已验证 | 见 `docs/01-wire-format.md` |
-| 握手（X25519 + HKDF + transcript） | ✅ 已验证 | 见 `docs/02-handshake.md` |
-| 登录序列（1001 / 5014 / 5011 / 5001） | ✅ 已验证 | 见 `docs/03-login-sequence.md` |
-| 进场批次（`C2S 9100` 之后的 S2C） | ✅ 已验证 | 顺序与条数对齐官方新号抓包 |
-| 客户端场景加载 | ✅ 已打通 | 需进序章图 102；`SceneReady` 稳定出现 |
-| **玩家实体创建** | ✅ **已打通** | **根因是 hero guid 被写死成 1000**，见 `docs/12` |
-| 地形 / 落地 | ✅ 已打通 | 坐标是 **sint32（ZigZag）**，需要发预编码值；见 `docs/14` 坑 2 |
-| 请求/应答闭环（seq） | ✅ 已打通 | 应答必须带回请求的 `seqNo`，否则所有回调不触发；见 `docs/14` 坑 3 |
-| 角色可操作（走动 / 跳跃） | ✅ 已打通 | 输入解锁的前置是 seq 闭环 + 引导态关闭；见 `docs/15` |
-| 序章教学怪 / 剧情触发 | ❌ **当前卡点** | `worldmap` 里 `spawner.basicType==1` 才是战斗单位；实体广播参数仍在验证 |
+### ✅ 可用功能
 
-**一句话现状（2026-12-06 更新）：协议层、登录、场景加载、玩家实体、地形落地、输入解锁全部打通 —— 角色能站在大世界里走动、跳跃、看到真实任务栏与血条。**
+1. **大世界传送与解锁**：区域地图解锁、传送点/星脉节点激活与传送回血脱战
+2. **大世界战斗与 BOSS 战**：野怪/随机生态群落/世界 BOSS 刷出、仇恨 AI、多阶段血条切换与击杀掉落
+3. **解谜小游戏与大世界建造**：大世界多阶段宝箱、谜题互动与建造相关交互
+4. **养成系统**：角色升级/突破/星赐/定弦、奇波升级/注能/进化/轮盘/坐骑/零食袋、武器与饰品养成穿戴
+5. **捕获奇波**：大世界星结卡捉宠、捕捉概率与官方本名显示
+6. **活跃度、常驻奖励与通行证系统**：日常/周常活跃度、档位宝箱、星之旅录、成就、邮箱与游记通行证
+7. **大部分商店购买**：NPC 商店、常驻商城商品与皮肤/装扮同步穿戴
+8. **抽卡系统**：全卡池抽卡、保底/定轨、重复命座碎片与星辉星尘副产物入账
+9. **委托、副本与入门训练**：主线委托、日常材料本、往厄残影周本与角色试用/入门训练关
+10. **个人资料与辅助功能**：改名、设置生日、自定义立牌、主角捏脸与装扮、拍照滤镜与 3D 场景展示等
 
-### 成果截图 / Screenshots（2026-12-06）
+### 🛠️ 正在计划中
+
+1. **持续修补现有功能中的细节 BUG 与边界异常**
+2. **虚拟 AI 联机队友（Bot）**：支持多人副本/共斗自动匹配内置随机角色 Bot 协同作战
+3. **奇波对决**：奇波对决中心玩法与结算闭环
+4. **家园系统**：种田、生产、牧场、料理与订单等家园核心玩法
+5. **剧情与任务**：主线/支线任务链与剧情演出推进
+6. **完整活动系统**：补全更多周期与限时活动玩法
+7. **可视化 GM 面板**：更易用的本地调试与数据管理界面
+
+---
+
+### 成果截图 / Screenshots（2026-12-06 早期里程碑）
 
 ![world](images/screenshot-world-1206.jpg)
 
-*角色已经站在序章场景里：地形正常、可走动、左侧是**真实任务名**（不再是占位串）、技能栏与血条渲染正常。*
+*早期大世界进图与 UI 渲染验证截图。*
 
 <details><summary>主界面 / 角色页（点击展开）</summary>
 
@@ -93,36 +102,6 @@
 
 > 截图已对 UID / 延迟数值打码；画面美术版权归《蓝色星原：旅谣》权利方所有，仅作研究进度说明，**非商业用途**，
 > 如权利人要求将立即删除。详见 [`images/README.md`](images/README.md)。
-
-**当前卡点：序章教学怪不出现（空气墙不开、CG 不播），普攻/格挡无效，客户端始终不发 `10705`（世界模拟未启动）。** 详见 [`docs/15`](docs/15-1206-progress.md)。
-
-### 已确认的根因（2026-12-05）
-
-`playerpack.py` 里 `HERO_SHAPE` 默认 `legacy`，把英雄 guid 写死成 `GUID_BASE = 1000`。
-真实公式是：
-
-```
-guid = (1 << 56) | (conf_id << 32) | account_id
-```
-
-guid 不对，客户端查不到英雄模型 → `CreateFormationEntity` / `CreateAvatarHero` 从不执行
-→ `SetMainControl` 拿到空实体 → 抛 `ESetMainControl`。修正后这几条全部正常。
-
-> 附带一个坑：`HeroItemInfo.wguid` 是 **uint32**，把 64 位 guid 塞进去会让整包 protobuf
-> 解码失败，表象是 `UnPackPacket failed` / 登录超时 / "连接失败"。
-
-详见 [`docs/12-world-entry-guid-rootcause.md`](docs/12-world-entry-guid-rootcause.md)。
-
-### 我们没解决的问题（欢迎指教）
-
-* **`9105 WorldMapPointSync` 下发的出生点列表是错的**：现在只发 `u32s: [100]`，
-  而进的是地图 102（正确点是 `10201/10203/...`）。`SafePosition:Birth` 探测失败与此高度相关；
-* 缺失的消息族：`CSProtoTaskSync`（左上角任务栏占位串就是这个）、`CampaignInfoSync`、
-  `TrialDatas`、`PlayableSync`、`CurMultiCampaignInfoSync`；
-* `SafePosition:Birth` 的向下探测范围与层遮罩；
-* 大世界图 100 的 `LoadSceneTask` 为何停在 `0.1106936`（序章图 102 可以走完）。
-
-详见 [`docs/06-open-questions.md`](docs/06-open-questions.md)。
 
 ---
 
@@ -143,7 +122,15 @@ guid 不对，客户端查不到英雄模型 → `CreateFormationEntity` / `Crea
 │   ├── 09-repro-setup.md          复现环境：怎么让客户端连上本地服务端
 │   ├── 10-client-flow-methods.md  ★ IL2CPP metadata 解析 + 卡住的那个任务类的方法名
 │   ├── 14-protocol-pitfalls.md    ★ 协议对齐最容易踩的七个坑（wire type / seq / 帧大小 / 属性缩放）
-│   └── 15-1206-progress.md        2026-12-06：从「进得去」到「能操作」
+│   ├── 15-1206-progress.md        2026-12-06：从「进得去」到「能操作」
+│   └── 16-1213-progress.md        ★ 2026-12-13：大世界游玩、养成/抽卡/活动与委托副本闭环
+├── server/                        实验性 Python 协议服务端源码与单测（不含数据表、密钥与存档）
+│   ├── kcp.py / gate_crypto.py / pbcodec.py / pbguard.py / schema.py
+│   ├── kcp_replay.py / content.py / playerpack.py / save_store.py
+│   ├── world_combat.py / world_interact_sys.py / world_meta_sys.py
+│   ├── pet_catch.py / pet_grow_sys.py / equip_sys.py / gacha_sys.py
+│   ├── shop_mail_sys.py / activity_sys.py / profile_social_sys.py / entrust_sys.py
+│   └── run_tests.py / test_pbcodec.py / test_gate2.py
 ├── tools/
 │   ├── kcp_analyze.mjs            pcapng → KCP → 应用帧，含抓包完整性判定
 │   ├── log_digest.py              客户端 Player.log → 事件时间线
@@ -208,7 +195,7 @@ python tools/res_manifest.py find  <关键词> [清单路径]
 
 ## 许可 / License
 
-* `tools/` 与文档中的代码片段：**MIT**
+* `server/`、`tools/` 与文档中的代码片段：**MIT**
 * `docs/` 文字：**CC BY-NC 4.0**（署名 - 非商业性使用）
 * 文中引用的第三方项目版权归其作者，遵循各自许可证（LurukaPS 为 AGPL-3.0）
 
